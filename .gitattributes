@@ -1,0 +1,63 @@
+# ============================================================
+#  统一换行与合并策略
+#  Windows + Unity 工程：文本文件在仓库内统一为 LF，检出为 CRLF
+# ============================================================
+
+* text=auto eol=crlf
+
+# ---------- 源码与文本文件 ----------
+*.cs                text diff=csharp
+*.shader            text
+*.cginc             text
+*.hlsl              text
+*.json              text
+*.xml               text
+*.yml               text
+*.yaml              text
+*.md                text
+*.txt               text
+*.py                text
+*.ps1               text
+*.meta              text
+*.unity             text
+*.prefab            text
+*.asset             text
+*.mat               text
+*.controller        text
+*.anim              text
+*.overrideController text
+*.mask              text
+*.physicMaterial    text
+*.preset            text
+*.index             text
+
+# ---------- 二进制资源（不做换行转换、不参与文本 diff/合并） ----------
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.psd   binary
+*.tga   binary
+*.bmp   binary
+*.gif   binary
+*.exr   binary
+*.tif   binary
+*.tiff  binary
+*.ttf   binary
+*.otf   binary
+*.mp3   binary
+*.ogg   binary
+*.wav   binary
+*.m4a   binary
+*.mp4   binary
+*.mov   binary
+*.dll   binary
+*.mdb   binary
+*.so    binary
+*.dylib binary
+*.fbx   binary
+*.blend binary
+*.docx  binary
+*.xlsx  binary
+*.pptx  binary
+*.pdf   binary
+*.unitypackage binary
