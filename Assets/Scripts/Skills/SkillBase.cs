@@ -209,22 +209,35 @@ public abstract class SkillBase
     public virtual void OnUseCard(CardMeta meta) { }
 
     /// <summary>
-    /// 其他角色使用牌时（观察者视角）。
-    /// 例如老六：观察目标是否使用了指定花色。
+    /// 其他角色使用牌的异步观察钩子。
+    /// 新管线在来源 OnUseCard 之后按技能顺序 yield 等待。
     /// </summary>
-    public virtual void OnOtherUseCard(
+    public virtual IEnumerator OnOtherUseCardAsync(
         General source,
-        CardMeta meta)
+        CardUseContext context)
     {
+        yield break;
     }
 
     /// <summary>
-    /// 使用牌指定目标后，真正结算前。
-    /// 可在这里做“目标技能封锁”“单牌伤害加成”等本次使用修正。
+    /// 使用牌指定目标时（来源视角）。
+    /// target 为 null 表示无目标牌；实现必须对 null 直接返回。
+    /// 该钩子早于目标的 OnBecomingCardTarget 和无懈询问。
     /// </summary>
     public virtual IEnumerator OnCardTargetedAsync(
-        CardMeta meta,
+        CardUseContext context,
         General target)
+    {
+        yield break;
+    }
+
+    /// <summary>
+    /// 一次使用牌的最后结算钩子。
+    /// 成功、被无懈、被闪抵消、失败都会触发，每张牌一次。
+    /// </summary>
+    public virtual IEnumerator OnCardUseFinishedAsync(
+        CardUseContext context,
+        CardUseOutcome outcome)
     {
         yield break;
     }

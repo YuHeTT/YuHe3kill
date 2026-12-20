@@ -40,13 +40,6 @@ public class General : MonoBehaviour
     public bool HasPendingSkillHooks => pendingDamageHooks > 0;
 
     /// <summary>
-    /// 当前全局“使用牌结算深度”。
-    /// 借刀的目标使用【杀】时，借刀的使用者也要看到这个深度，
-    /// 所以深度由 CardResolutionTracker 全局维护，不按 General 分开。
-    /// </summary>
-    public int ResolutionDepth => CardResolutionTracker.Depth;
-
-    /// <summary>
     /// 当前弃牌阶段的手牌上限。
     /// 默认等于 HPnow，技能可在弃牌阶段开始时修改。
     /// </summary>
@@ -505,243 +498,246 @@ public class General : MonoBehaviour
         ShowDiscardCard(card);
     }
     #endregion
-    #region 使用牌入口usecard
-   
-    public bool usecard(
-        GameObject card,
-        bool ignoreShaCount = false,
-        string id = null,
-        bool enterCore = true,
-        DisplayFlow.ScopeHandle scopeHandle = null)
+    #region 使用牌管线（统一协程）
+    /// <summary>启动一次新的使用牌管线；只为 UI 回调提供 void 入口。</summary>
+    public void StartUseCard(CardUseContext context)
     {
-        if (isdeath) return false;
-
-        if (card != null && id == null) id = card.name;
-        if (id == null) return false;
-
-        // 手牌封锁：只拦真实手牌。
-        // 八卦阵/技能虚拟牌 card == null，不受影响。
-        if (handCardsLocked && IsHandCard(card))
-        {
-            CardUseFlagService.Clear(card);
-            return false;
-        }
-
-        // 单牌不可响应标记：消费一次，写入 CardMeta。
-        bool unrespondable =
-            CardUseFlagService.ConsumeUnrespondable(card);
-
-        if (enterCore &&
-            IsOwnPlayPhase() &&
-            !CanUse(id, ignoreShaCount))
-        {
-            CardUseFlagService.Clear(card);
-            Debug.Log($"[P4] {id} 无法使用。", this);
-            return false;
-        }
-
-        if (displayarea == null)
-        {
-            CardUseFlagService.Clear(card);
-            Debug.LogError($"[P4] {name} 的 displayarea 未赋值，无法出牌。", this);
-            return false;
-        }
-
-        CardMeta hookMeta = CardMeta.FromCard(
-            card, id, this, unrespondable);
-
-        // 使用牌时技能钩子。
-        // 放在 usecard 而不是 UseCardCore：
-        // 无懈/桃/闪等 enterCore=false 的响应也属于“使用”，
-        // 它们不会进入 UseCardCore，但仍然应该触发这个时机。
-        if (Skills != null)
-        {
-            // 旧的字符串钩子保留，兼容已有技能。
-            Skills.OnUseCard(id);
-
-            // 新钩子带实体牌信息，特殊手牌技能用它判断标记。
-            Skills.OnUseCard(hookMeta);
-        }
-
-        // 观察者技能：其他角色使用牌时通知对方。
-        General watchedOpponent = GetOpponent();
-        if (watchedOpponent != null &&
-            watchedOpponent.Skills != null)
-        {
-            watchedOpponent.Skills.OnOtherUseCard(this, hookMeta);
-        }
-
-        if (!enterCore)
-        {
-            // 无懈/闪等响应：走 usecard 公共入口，
-            // 但不启动 UseCardCore，不创建新 scope。
-            if (card != null) ShowDiscardCard(card);
-
-            if (id != "Tao") musicmanager.instance.PlayShot(id, isman);
-
-            return true;
-        }
-
-        FlowLease cardUseLease = FlowGate.Begin(
-            FlowKind.CardUse,
-            this,
-            HandInputMode.Disabled,
-            blocksInput: false,
-            blocksSettlement: true,
-            hidesPlayUI: true,
-            label: "UseCard:" + id);
-
-        StartCoroutine(
-            UseCardCore(
-                card,
-                ignoreShaCount,
-                id,
-                scopeHandle,
-                cardUseLease,
-                unrespondable));
-
-        return true;
+        if (context == null) return;
+        if (FlowGate.IsSettling) return;
+        StartCoroutine(UseCardAsync(context));
     }
 
     /// <summary>
-    /// 主动使用一张牌，并等它完整结算结束。
-    ///
-    /// 与 usecard 的区别：
-    /// - usecard：fire-and-forget，适合响应链/UI 事件；
-    /// - UseCardAsync：调用方自己启动、自己等待，适合丈八/技能转化。
+    /// 统一的使用牌协程。
+    /// 顺序：合法性、音效、重铸特判、使用牌钩子、观察者钩子、
+    /// 朱雀转换、目标/无懈/牌效、Finish；finally 清理 scope 与 lease。
     /// </summary>
-    public IEnumerator UseCardAsync(
-        GameObject card,
-        bool ignoreShaCount = false,
-        string id = null,
-        bool enterCore = true,
-        DisplayFlow.ScopeHandle scopeHandle = null)
+    public IEnumerator UseCardAsync(CardUseContext context)
     {
-        // 必须在 usecard 之前取父深度。
-        // usecard 会同步启动 UseCardCore，把深度 +1。
-        int parentDepth = CardResolutionTracker.Depth;
+        if (context == null || context.Source == null) yield break;
+        if (context.Source.isdeath) yield break;
 
-        if (!usecard(card, ignoreShaCount, id, enterCore, scopeHandle))
-        {
-            // 调用方传了外部 handle（丈八/铁索）时，失败要负责收掉。
-            if (scopeHandle != null && DisplayFlow.Instance != null)
-                DisplayFlow.Instance.EndScope(scopeHandle, 1.2f);
-
-            yield break;
-        }
-
-        yield return WaitForResolution(parentDepth);
-    }
-
-    /// <summary>
-    /// 等待一次已经启动的使用牌结算结束。
-    ///
-    /// parentDepth 必须由调用方在启动嵌套使用之前保存。
-    /// 不能在这里默认取当前深度：Ask 返回时嵌套使用可能已经把深度 +1。
-    /// </summary>
-    public IEnumerator WaitForResolution(int parentDepth)
-    {
-        // 先等使用牌深度回到父层
-        yield return CardResolutionTracker.WaitForDepth(parentDepth);
-
-        // 再等请求/UI/濒死
-        yield return FlowGate.WaitForEffects();
-    }
-
-    public IEnumerator UseCardCore(
-        GameObject card,
-        bool ignoreShaCount = false,
-        string id = null,
-        DisplayFlow.ScopeHandle scopeHandle = null,
-        FlowLease cardUseLease = null,
-        bool unrespondable = false)
-    {
-        // 全局深度：所有 General 共享，借刀的目标使用杀时也能被借刀方看到。
-        // 用 try/finally 而不是在每个 yield break 前手动 --，避免漏出口。
-        CardResolutionTracker.Enter();
+        FlowLease lease = FlowGate.Begin(
+            FlowKind.CardUse, context.Source,
+            HandInputMode.Disabled, true, true, true,
+            "UseCard:" + context.Id);
 
         try
         {
-            // 一次主动使用 = 一个展示 scope。
-            // 丈八/铁索等调用方可以传入自己的 handle；
-            // 没有传入时，本次使用自己开一个 scope。
-            if (DisplayFlow.Instance != null && scopeHandle == null)
+            if (DisplayFlow.Instance != null && context.ScopeHandle == null)
+                context.ScopeHandle = DisplayFlow.Instance.BeginScope(context.Source);
+
+            bool isReforge = context.Form == CardUseForm.Reforge ||
+                             context.Id == "TieSuoLianHuan";
+
+            if (!isReforge && !CanStartUse(context))
             {
-                scopeHandle =
-                    DisplayFlow.Instance.BeginScope(this);
+                context.Outcome = CardUseOutcome.Failed;
+                yield break;
             }
 
-        // 朱雀：任意阶段、任意普通杀
-        if (id == "Sha" && HasEquip("ZhuQueYuShan"))
+            // 朱雀羽扇移到音效之前，确定本次最终 ID。
+            yield return ResolveZhuQueIdAsync(context);
+
+            // 音效提前到所有使用牌钩子之前；Tao 只在 Heal 播放。
+            PlayCardUseSound(context);
+
+            if (isReforge)
+            {
+                yield return ResolveTieSuoReforgeAsync(context);
+                context.Outcome = CardUseOutcome.Resolved;
+                yield break;
+            }
+
+            // 使用牌先进入展示区，再执行所有使用牌钩子。
+            // 装备/延时锦囊仍在各自效果分支处理移牌。
+            bool isEquip = CardDefinition.IsEquip(context.Id);
+            bool isDelayed = CardDefinition.IsDelayed(context.Id);
+            if (!isEquip && !isDelayed) ShowUseCards(context);
+
+            if (Skills != null)
+            {
+                Skills.OnUseCard(context.Id);
+                Skills.OnUseCard(context.Meta);
+            }
+
+            General observer = GetOpponent();
+            if (observer != null && observer.Skills != null)
+                yield return observer.Skills.OnOtherUseCardAsync(this, context);
+
+            yield return ResolveCardUseAsync(context);
+        }
+        finally
         {
-            bool useHuoSha = false;
+            if (context.Outcome == CardUseOutcome.None)
+                context.Outcome = CardUseOutcome.Failed;
 
-            if (this == Mainmanager.manager.playerGeneral)
+            if (context.ScopeHandle != null && DisplayFlow.Instance != null)
             {
-                yield return ZhuQueUI.Instance.Ask();
-                useHuoSha = ZhuQueUI.Instance.Confirmed;
-            }
-            else
-            {
-                // AI 默认转火杀；如果要 AI 决策，在这里替换
-                useHuoSha = true;
+                DisplayFlow.Instance.EndScope(context.ScopeHandle, 1.2f);
+                context.ScopeHandle = null;
             }
 
-            if (useHuoSha)
-                id = "HuoSha";
+            FlowGate.Release(lease);
+        }
+    }
+
+    /// <summary>校验本次使用是否可启动；响应牌/转化牌不检查出牌阶段次数。</summary>
+    private bool CanStartUse(CardUseContext context)
+    {
+        if (context == null || context.Source == null) return false;
+        if (context.Source.isdeath) return false;
+        if (context.Usage == CardUsage.Play) return false;
+        if (context.Form == CardUseForm.Normal && IsOwnPlayPhase() &&
+            !CanUse(context.Id, context.IgnoreShaCount))
+            return false;
+        if (handCardsLocked && IsHandCard(context.PhysicalCard)) return false;
+        if (displayarea == null)
+        {
+            Debug.LogError($"[P19] {name} 的 displayarea 未赋值，无法出牌。", this);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>播放使用牌音效；Tao 的音效由 Heal 负责，避免重复。</summary>
+    private void PlayCardUseSound(CardUseContext context)
+    {
+        if (musicmanager.instance == null) return;
+        if (context.Id == "Tao") return;
+
+        string soundId = CardDefinition.IsEquip(context.Id)
+            ? "ZhuangBei"
+            : context.Id;
+
+        musicmanager.instance.PlayShot(soundId, isman);
+    }
+
+    /// <summary>按旧逻辑执行朱雀羽扇的 Sha→HuoSha 转换。</summary>
+    private IEnumerator ResolveZhuQueIdAsync(CardUseContext context)
+    {
+        if (context.Id != "Sha" || !HasEquip("ZhuQueYuShan")) yield break;
+
+        bool useHuoSha = false;
+        if (this == Mainmanager.manager.playerGeneral)
+        {
+            yield return ZhuQueUI.Instance.Ask();
+            useHuoSha = ZhuQueUI.Instance.Confirmed;
+        }
+        else useHuoSha = true;
+
+        if (useHuoSha) context.Id = "HuoSha";
+    }
+
+    /// <summary>为目标集合补齐 1v1 的目标，避免每个牌效重复猜测。</summary>
+    private void PrepareUseTargets(CardUseContext context)
+    {
+        if (context.Targets.Count > 0) return;
+        if (context.Id == "WuXieKeJi" || context.Id == "Shan") return;
+        if (context.Id == "Tao" || context.Id == "Jiu")
+        {
+            context.Targets.Add(this);
+            return;
         }
 
-        bool isEquip = equipmanager.instance != null && equipmanager.instance.IsEquip(id);
-        bool isDelayed = card != null && card.CompareTag("yanshi");
-
-        CardMeta meta = CardMeta.FromCard(
-            card, id, this, unrespondable);
-
-        // 普通牌先进入展示区，再执行“指定目标后”的技能。
-        // 这样神谕之类的技能询问/等待时，玩家能看到已经使用的牌。
-        // 装备牌和延时锦囊仍走各自的原流程，不能提前移出手牌。
-        HuaSe suit = HuaSe.None;
-        bool cardDisplayed = false;
-
-        if (card != null && !isEquip && !isDelayed)
+        if (context.Id == "WuZhongShengYou")
         {
-            CardButton button = card.GetComponent<CardButton>();
-            suit = button != null ? button.huase : HuaSe.None;
-            ShowDiscardCard(card);
-            cardDisplayed = true;
+            context.Targets.Add(this);
+            return;
         }
 
-        // 指定目标后、扣次数前。
-        // 神谕这类技能会在这里询问、封锁目标技能，
-        // 并给当前牌写入“不计次数/伤害+1/不可响应”。
-        General targeted = GetOpponent();
-        if (Skills != null && targeted != null)
-            yield return Skills.OnCardTargetedAsync(meta, targeted);
+        if (context.Id == "TaoYuanJieYi" || context.Id == "WuGuFengDeng")
+        {
+            context.Targets.Add(this);
+            General other = GetOpponent();
+            if (other != null) context.Targets.Add(other);
+            return;
+        }
+        if (context.Id == "ShanDian") { context.Targets.Add(this); return; }
+        if (CardDefinition.IsEquip(context.Id)) { context.Targets.Add(this); return; }
+        General opponent = GetOpponent();
+        if (opponent != null) context.Targets.Add(opponent);
+    }
 
-        bool lateUnrespondable =
-            CardUseFlagService.ConsumeUnrespondable(card);
-        bool skipUseCount =
-            CardUseFlagService.ConsumeSkipUseCount(card);
-        int lateDamageBonus =
-            CardUseFlagService.ConsumeDamageBonus(card);
+    /// <summary>把全部原始牌展示到当前 DisplayFlow scope。</summary>
+    private void ShowUseCards(CardUseContext context)
+    {
+        for (int i = 0; i < context.OriginalCards.Count; i++)
+        {
+            GameObject card = context.OriginalCards[i].Card;
+            if (card != null) ShowDiscardCard(card);
+        }
+    }
 
-        meta = CardMeta.FromCard(
-            card,
-            id,
-            this,
-            unrespondable || lateUnrespondable,
-            meta.DamageBonus + lateDamageBonus);
+    /// <summary>执行目标钩子、late flag、次数扣除和牌效，最后调用 Finish。</summary>
+    private IEnumerator ResolveCardUseAsync(CardUseContext context)
+    {
+        PrepareUseTargets(context);
 
-        if (IsSha(id) &&
-            IsOwnPlayPhase() &&
-            !ignoreShaCount &&
-            !skipUseCount &&
+        bool isEquip = CardDefinition.IsEquip(context.Id);
+        bool isDelayed = CardDefinition.IsDelayed(context.Id);
+
+        // 无目标牌不执行任何目标函数（闪、无懈等）。
+        // 有目标牌才逐目标执行来源/目标钩子。
+        if (context.Targets.Count > 0)
+        {
+            for (int i = 0; i < context.Targets.Count; i++)
+            {
+                General target = context.Targets[i];
+                if (target == null || target.isdeath) continue;
+                if (Skills != null) yield return Skills.OnCardTargetedAsync(context, target);
+                if (target.Skills != null) yield return target.Skills.OnBecomingCardTarget(context.Meta);
+            }
+        }
+
+        ApplyUseCounters(context);
+
+        if (isDelayed)
+        {
+            useDelayedCard(context.PhysicalCard);
+            context.Outcome = CardUseOutcome.Resolved;
+            if (Skills != null)
+                yield return Skills.OnCardUseFinishedAsync(context, context.Outcome);
+            yield break;
+        }
+
+        if (isEquip)
+        {
+            if (!useequip(context.Id, context.PhysicalCard))
+            {
+                context.Outcome = CardUseOutcome.Failed;
+                if (Skills != null)
+                    yield return Skills.OnCardUseFinishedAsync(context, context.Outcome);
+                yield break;
+            }
+            RefreshHandUI();
+            context.Outcome = CardUseOutcome.Resolved;
+            if (Skills != null)
+                yield return Skills.OnCardUseFinishedAsync(context, context.Outcome);
+            yield break;
+        }
+
+        bool isMulti = CardDefinition.IsMultiTarget(context.Id);
+        bool isTrick = CardDefinition.IsTrick(context.Id);
+        yield return ResolveCard(context.Id, isTrick, isMulti,
+            context.Suit, null, context.Meta);
+
+        if (context.Outcome == CardUseOutcome.None)
+            context.Outcome = CardUseOutcome.Resolved;
+
+        if (Skills != null)
+            yield return Skills.OnCardUseFinishedAsync(context, context.Outcome);
+    }
+
+    /// <summary>扣杀次数、DY 计数等旧有使用计数器。</summary>
+    private void ApplyUseCounters(CardUseContext context)
+    {
+        if (IsSha(context.Id) && IsOwnPlayPhase() &&
+            !context.IgnoreShaCount && !context.SkipUseCount &&
             !HasEquip("ZhuGeLianNu"))
-        {
             cnt_sha -= 1;
-        }
 
-        if (thisname == "DY" && DY_cnt > 0) 
+        if (thisname == "DY" && DY_cnt > 0)
         {
             if (usexmox_cnt > 0) usexmox_cnt--;
             else
@@ -750,113 +746,14 @@ public class General : MonoBehaviour
                 CardController.Instance.SendPlayerCard(1);
             }
         }
-        if (musicmanager.instance != null)
-            musicmanager.instance.PlayShot(isEquip ? "ZhuangBei" : id, isman);
+    }
 
-        // 延时锦囊：进入判定区，不再走普通牌展示流程
-        if (isDelayed)
-        {
-            useDelayedCard(card);
-            if(id== "ShanDian") yield return NotifyBecomingTarget(this, meta);
-            else yield return NotifyBecomingTarget(GetOpponent(), meta);
-
-            if (scopeHandle != null)
-            {
-                DisplayFlow.Instance.EndScope(scopeHandle, 1.2f);
-                scopeHandle = null;
-            }
-            yield break;
-        }
-
-
-        // 装备：先确认能装上，再把牌移走
-        if (isEquip)
-        {
-            if (!useequip(id, card))
-            {
-                if (scopeHandle != null)
-                {
-                    DisplayFlow.Instance.EndScope(scopeHandle, 1.2f);
-                    scopeHandle = null;
-                }
-                yield break;
-            }
-
-            // 装备成功后才算“成为牌的目标”。
-            yield return NotifyBecomingTarget(this, meta);
-
-            // 不再 Destroy(card)
-            RefreshHandUI();
-
-            if (scopeHandle != null)
-            {
-                DisplayFlow.Instance.EndScope(scopeHandle, 1.2f);
-                scopeHandle = null;
-            }
-            yield break;
-        }
-
-        // 正常牌已经在目标钩子之前进入展示区。
-        // 只有异常路径才需要兜底。
-        if (card != null && !cardDisplayed)
-        {
-            CardButton button = card.GetComponent<CardButton>();
-            suit = button != null ? button.huase : HuaSe.None;
-            ShowDiscardCard(card);
-            cardDisplayed = true;
-        }
-
-        GameObject tagSource = card;
-
-        if (tagSource == null && CardController.Instance != null)
-        {
-            tagSource = CardController.Instance.FindCard(id);
-        }
-
-        if (tagSource == null)
-        {
-            Debug.LogError($"[P24] 找不到牌的 tag 来源：{id}", this);
-            if (scopeHandle != null)
-            {
-                DisplayFlow.Instance.EndScope(scopeHandle, 1.2f);
-                scopeHandle = null;
-            }
-            yield break;
-        }
-
-        bool isMultiTargetTrick = tagSource.CompareTag("duomubiao");
-        bool isTrick = tagSource.CompareTag("jinnang") || isMultiTargetTrick;
-
-        if (id == "TieSuoLianHuan")
-        {
-            // 必须 yield，不能 StartCoroutine：
-            // 否则 UseCardCore 会先结束，CardResolutionTracker 深度提前归零，
-            // 外层就等不到铁索的重铸结算。
-            yield return ResolveTieSuoReforge(card, scopeHandle);
-
-            scopeHandle = null;
-            yield break;
-        }
-
-        // 必须 yield，不能 StartCoroutine：
-        // 否则 UseCardCore 的 try/finally 会在 ResolveCard 开始前就 Exit，
-        // 借刀/青龙等外层等待会误以为这次使用已经结束。
-        yield return ResolveCard(
-            id,
-            isTrick,
-            isMultiTargetTrick,
-            suit,
-            scopeHandle,
-            meta);
-
-        scopeHandle = null;
-        yield break;
-        }
-        finally
-        {
-            CardResolutionTracker.Exit();
-            FlowGate.Release(cardUseLease);
-        }
+    /// <summary>铁索重铸：不触发出牌钩子，仅展示并摸一张。</summary>
+    private IEnumerator ResolveTieSuoReforgeAsync(CardUseContext context)
+    {
+        ShowUseCards(context);
+        DrawCards(1);
+        yield return new WaitForSeconds(0.8f);
     }
     #endregion
 
@@ -1200,15 +1097,6 @@ public class General : MonoBehaviour
     #endregion
 
     #region 统一结算入口ResolveCard，AskWuXie，Resolve
-    /// <summary>通知目标：成为一张牌的目标。</summary>
-    private IEnumerator NotifyBecomingTarget(General target, CardMeta meta)
-    {
-        if (target == null || target.Skills == null)
-            yield break;
-
-        yield return target.Skills.OnBecomingCardTarget(meta);
-    }
-
     /// <summary>
     /// 非装备牌的统一结算入口：
     /// 锦囊先问无懈，再进 Resolve。
@@ -1231,6 +1119,9 @@ public class General : MonoBehaviour
 
             if (result.Canceled)
             {
+                if (meta.Context != null)
+                    meta.Context.Outcome = CardUseOutcome.Canceled;
+
                 // 技能：使用的牌被无懈抵消。
                 // P1 空钩子；旧 DY/DY2 分支继续保留。
                 if (Skills != null)
@@ -1318,7 +1209,14 @@ public class General : MonoBehaviour
 
         if (id == "Jiu")
         {
-            yield return NotifyBecomingTarget(this, meta);
+            // 濒死时酒回复 1 点体力；平时酒设置本回合下一张杀的加伤。
+            if (meta.Context != null && meta.Context.IsDyingResponse)
+            {
+                General who = meta.Context.Beneficiary ?? this;
+                if (who != null && !who.isdeath) who.Heal(1);
+                yield break;
+            }
+
 
             cnt_jiu -= 1;
             isjiu = true;
@@ -1328,9 +1226,11 @@ public class General : MonoBehaviour
 
         if (id == "Tao")
         {
-            yield return NotifyBecomingTarget(this, meta);
 
-            Heal(1);
+            General who = meta.Context != null
+                ? meta.Context.Beneficiary ?? this
+                : this;
+            if (who != null && !who.isdeath) who.Heal(1);
             yield break;
         }
 
@@ -1342,7 +1242,6 @@ public class General : MonoBehaviour
 
         if (id == "WuZhongShengYou")
         {
-            yield return NotifyBecomingTarget(this, meta);
 
             DrawCards(2);
             yield break;
@@ -1447,7 +1346,6 @@ public class General : MonoBehaviour
 
         }
 
-        yield return NotifyBecomingTarget(target, meta);
 
         //雌雄双剑
         if (HasEquip("CiXiongShuangJian") &&
@@ -1498,7 +1396,15 @@ public class General : MonoBehaviour
                 {
                     // 被杀出闪 = 使用，所以走 usecard 虚拟牌。
                     // 八卦阵的虚拟闪只需要音效/提示，不进入 UseCardCore。
-                    if (target != null) target.usecard(null, false, "Shan", false);
+                    if (target != null)
+                    {
+                        CardUseContext shanContext =
+                            CardUseContext.FromVirtual(
+                                target, "Shan", CardUsage.Use);
+                        shanContext.Form = CardUseForm.Response;
+                        shanContext.IsNested = true;
+                        yield return target.UseCardAsync(shanContext);
+                    }
                 }
             }
             
@@ -1660,7 +1566,6 @@ public class General : MonoBehaviour
 
         }
 
-        yield return NotifyBecomingTarget(target, meta);
 
         // 不可响应决斗：不进入轮流出杀，目标直接受 1 点伤害。
         if (meta.Unrespondable)
@@ -1734,7 +1639,6 @@ public class General : MonoBehaviour
         General target = GetOpponent();
         if (target == null || target.isdeath) yield break;
 
-        yield return NotifyBecomingTarget(target, meta);
 
         //藤甲
         if (target.HasEquip("TengJia"))
@@ -1787,7 +1691,6 @@ public class General : MonoBehaviour
         General target = GetOpponent();
         if (target == null || target.isdeath) yield break;
 
-        yield return NotifyBecomingTarget(target, meta);
 
         //藤甲
         if (target.HasEquip("TengJia"))
@@ -1854,20 +1757,21 @@ public class General : MonoBehaviour
         General self = this;
         General opponent = GetOpponent();
 
-        if (self != null && !self.isdeath)
-            yield return NotifyBecomingTarget(self, meta);
-
-        if (opponent != null && !opponent.isdeath)
-            yield return NotifyBecomingTarget(opponent, meta);
-
         if (self != null && !self.isdeath && self.HPnow < self.HPmax)
         {
             WuXieResult result = new WuXieResult();
             if (!meta.Unrespondable)
                 yield return AskWuXie(self, "TaoYuanJieYi", result);
 
-            if (!result.Canceled)
+            if (result.Canceled)
+            {
+                if (Skills != null)
+                    yield return Skills.OnCardCanceled("TaoYuanJieYi");
+            }
+            else
+            {
                 self.Heal(1);
+            }
         }
 
         if (opponent != null && !opponent.isdeath && opponent.HPnow < opponent.HPmax)
@@ -1876,8 +1780,15 @@ public class General : MonoBehaviour
             if (!meta.Unrespondable)
                 yield return AskWuXie(opponent, "TaoYuanJieYi", result);
 
-            if (!result.Canceled)
+            if (result.Canceled)
+            {
+                if (Skills != null)
+                    yield return Skills.OnCardCanceled("TaoYuanJieYi");
+            }
+            else
+            {
                 opponent.Heal(1);
+            }
         }
     }
     #endregion
@@ -1887,7 +1798,6 @@ public class General : MonoBehaviour
         General target = GetOpponent();
         if (target == null || target.isdeath) yield break;
 
-        yield return NotifyBecomingTarget(target, meta);
 
         if (target.GetEquipped(EquipType.Weapon) == null) yield break;
 
@@ -1914,9 +1824,7 @@ public class General : MonoBehaviour
             Timeout = 15f
         };
 
-        // 必须在 Ask 之前保存：Ask 返回时目标可能已经启动嵌套杀，深度会 +1。
-        int depthBefore = CardResolutionTracker.Depth;
-
+        // Ask 返回时内层杀 UseCard 已由 ResponseFlow 等待完成。
         yield return ResponseFlow.Instance.Ask(request);
 
         if (GameController.Instance != null && GameController.Instance.IsGameOver)
@@ -1925,12 +1833,8 @@ public class General : MonoBehaviour
         if (target == null || target.isdeath)
             yield break;
 
-        // 目标使用了杀：等这张杀完整结算完，再结束借刀。
         if (request.Result != null && request.Result.Played)
-        {
-            yield return WaitForResolution(depthBefore);
             yield break;
-        }
 
         // 没使用杀/取消/超时：交武器
         target.GiveWeaponTo(this);
@@ -1943,12 +1847,6 @@ public class General : MonoBehaviour
 
         General self = this;
         General opponent = GetOpponent();
-
-        if (self != null && !self.isdeath)
-            yield return NotifyBecomingTarget(self, meta);
-
-        if (opponent != null && !opponent.isdeath)
-            yield return NotifyBecomingTarget(opponent, meta);
 
         // 五谷使用独立 UI，但同样接入全局 busy。
         FlowLease wuguHandle =
@@ -2005,6 +1903,8 @@ public class General : MonoBehaviour
 
             if (wuxie.Canceled)
             {
+                if (Skills != null)
+                    yield return Skills.OnCardCanceled("WuGuFengDeng");
                 WuGuUI.Instance.EndSelect();
                 yield break;
             }
@@ -2023,7 +1923,12 @@ public class General : MonoBehaviour
             if (!unrespondable)
                 yield return AskWuXie(who, "WuGuFengDeng", wuxie);
 
-            if (wuxie.Canceled) yield break;
+            if (wuxie.Canceled)
+            {
+                if (Skills != null)
+                    yield return Skills.OnCardCanceled("WuGuFengDeng");
+                yield break;
+            }
 
             // AI 默认第一张
             chosen = cards[0];
@@ -2044,7 +1949,6 @@ public class General : MonoBehaviour
         General target = GetOpponent();
         if (!TargetHasAnyCard(target)) yield break;
 
-        yield return NotifyBecomingTarget(target, meta);
 
         ChouPaiPick pick = null;
 
@@ -2209,7 +2113,6 @@ public class General : MonoBehaviour
         if (target == null || target.isdeath)
             yield break;
 
-        yield return NotifyBecomingTarget(target, meta);
 
         HuoGongUI ui = HuoGongUI.Instance;
         if (ui == null)
@@ -2312,21 +2215,16 @@ public class General : MonoBehaviour
     {
         RefreshHandUI();
 
-        // 一次丈八使用 = 一个 scope。
-        // 两张实际手牌先进入展示区，再走虚拟杀。
-        DisplayFlow.ScopeHandle handle = null;
+        CardUseContext context = CardUseContext.FromCards(
+            this,
+            new List<GameObject> { first, second },
+            "Sha",
+            CardUseForm.Transformed,
+            CardUsage.Use);
 
-        if (DisplayFlow.Instance != null)
-            handle = DisplayFlow.Instance.BeginScope(this);
+        context.Targets.Add(target);
 
-        ShowDiscardCard(first);
-        ShowDiscardCard(second);
-
-        // 虚拟杀：不直接 ResolveSha。
-        // 杀次数、距离、目标、ResolveCard 都复用 usecard 流程。
-        // UseCardAsync 会等这次使用完整结束；失败时会负责收掉传入的 handle。
-        yield return UseCardAsync(null, false, "Sha", true, handle);
-        yield break;
+        yield return UseCardAsync(context);
     }
     #endregion
     #region 青龙偃月刀询问
@@ -2342,15 +2240,9 @@ public class General : MonoBehaviour
             Timeout = 15f
         };
 
-        // 必须在 Ask 之前保存深度：Ask 返回时可能已经启动追加杀。
-        int depthBefore = CardResolutionTracker.Depth;
-
         yield return ResponseFlow.Instance.Ask(request);
 
-        if (request.Result != null && request.Result.Played)
-            yield return WaitForResolution(depthBefore);
-
-        // 取消没有惩罚，直接结束
+        // ResponseFlow 已等待本次追加杀完成；取消没有惩罚。
     }
     #endregion
     #region AI贯石斧决策

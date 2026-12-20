@@ -88,7 +88,11 @@ public class CardRequestCenter : MonoBehaviour
     /// 只记录结果，不移动牌、不结算——移牌由调用方做。
     /// 返回 false 表示“这次提交无效”，请求保持打开。
     /// </summary>
-    public bool Submit(General player, string cardId, GameObject card)
+    public bool Submit(
+        General player,
+        string cardId,
+        GameObject card,
+        CardUseContext context = null)
     {
         CardRequest current = Current;
         if (current == null) return false;
@@ -100,7 +104,10 @@ public class CardRequestCenter : MonoBehaviour
         // 这张牌不被这次请求接受
         if (!CardRequestRules.Accepts(current, cardId)) return false;
 
-        Close(current, CardResponse.Play(player, card));
+        CardResponse response = CardResponse.Play(player, card);
+        response.CardId = cardId;
+        response.UseContext = context;
+        Close(current, response);
         return true;
     }
 

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
@@ -21,7 +22,17 @@ public readonly struct CardMeta
     /// <summary>本次使用的伤害加成。</summary>
     public readonly int DamageBonus;
 
+    public readonly CardColor Color;
+    public readonly CardUseForm Form;
+    public readonly GameObject TagSource;
+    public readonly IReadOnlyList<CardInstanceData> OriginalCards;
+    public readonly CardUseContext Context;
+
     public bool HasFace => Card != null;
+
+    public bool IsVirtual =>
+        Form == CardUseForm.Virtual ||
+        Form == CardUseForm.Transformed;
 
     public CardMeta(
         string id,
@@ -30,7 +41,12 @@ public readonly struct CardMeta
         General source,
         GameObject card,
         bool unrespondable = false,
-        int damageBonus = 0)
+        int damageBonus = 0,
+        IReadOnlyList<CardInstanceData> originalCards = null,
+        CardColor color = CardColor.None,
+        CardUseForm form = CardUseForm.Normal,
+        GameObject tagSource = null,
+        CardUseContext context = null)
     {
         Id = id;
         Suit = suit;
@@ -39,6 +55,29 @@ public readonly struct CardMeta
         Card = card;
         Unrespondable = unrespondable;
         DamageBonus = damageBonus;
+        OriginalCards = originalCards ?? new CardInstanceData[0];
+        Color = color;
+        Form = form;
+        TagSource = tagSource ?? card;
+        Context = context;
+    }
+
+    /// <summary>从完整用牌上下文生成只读钩子快照。</summary>
+    public static CardMeta FromContext(CardUseContext context)
+    {
+        return new CardMeta(
+            context.Id,
+            context.Suit,
+            context.Point,
+            context.Source,
+            context.PhysicalCard,
+            context.Unrespondable,
+            context.DamageBonus,
+            context.OriginalCards,
+            context.Color,
+            context.Form,
+            context.TagSource,
+            context);
     }
 
     public static CardMeta FromCard(

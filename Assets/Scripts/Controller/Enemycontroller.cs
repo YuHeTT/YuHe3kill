@@ -244,18 +244,11 @@ public class Enemycontroller : MonoBehaviour
             //防止响应后立即出牌
             yield return new WaitForSeconds(0.8f);
 
-            // 必须在 usecard 之前保存深度：
-            // usecard 会启动结算，嵌套使用可能立刻把深度 +1。
-            int depthBefore = enemyGeneral.ResolutionDepth;
+            CardUseContext context = CardUseContext.FromCard(
+                enemyGeneral, card, card.name,
+                CardUsage.Use, CardUseForm.Normal);
 
-            if (!enemyGeneral.usecard(card))
-                break;
-
-            // 让 usecard 启动的结算协程先跑起来
-            yield return new WaitForSeconds(0.45f);
-
-            // 等这次使用牌深度回到 0，再等玩家响应/无懈链/濒死求桃。
-            yield return enemyGeneral.WaitForResolution(depthBefore);
+            yield return enemyGeneral.UseCardAsync(context);
 
             // 伤害钩子（例如徐钰程底线）可能是异步的，必须等技能空闲。
             yield return FlowGate.WaitUntilSettled();

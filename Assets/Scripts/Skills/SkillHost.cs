@@ -591,13 +591,29 @@ public class SkillHost : MonoBehaviour
         }
     }
 
-    /// <summary>其他角色使用牌时通知本角色的观察者技能。</summary>
-    public void OnOtherUseCard(General source, CardMeta meta)
+    /// <summary>其他角色使用牌的异步观察入口，按技能顺序等待。</summary>
+    public IEnumerator OnOtherUseCardAsync(
+        General source,
+        CardUseContext context)
     {
-        for (int i = 0; i < skills.Count; i++)
+        FlowLease flowLease = FlowGate.Begin(
+            FlowKind.Skill, this, HandInputMode.Disabled,
+            true, true, true, "SkillHook");
+
+        try
         {
-            if (!IsSkillEnabled(skills[i])) continue;
-            skills[i].OnOtherUseCard(source, meta);
+            SkillBase[] snapshot = skills.ToArray();
+
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (!IsSkillEnabled(snapshot[i])) continue;
+                yield return snapshot[i]
+                    .OnOtherUseCardAsync(source, context);
+            }
+        }
+        finally
+        {
+            FlowGate.Release(flowLease);
         }
     }
 
@@ -624,7 +640,7 @@ public class SkillHost : MonoBehaviour
     /// 允许技能弹询问 UI、封锁目标技能、给本次使用加伤害。
     /// </summary>
     public IEnumerator OnCardTargetedAsync(
-        CardMeta meta,
+        CardUseContext context,
         General target)
     {
         FlowLease flowLease = FlowGate.Begin(
@@ -643,7 +659,33 @@ public class SkillHost : MonoBehaviour
             for (int i = 0; i < snapshot.Length; i++)
             {
                 if (!IsSkillEnabled(snapshot[i])) continue;
-                yield return snapshot[i].OnCardTargetedAsync(meta, target);
+                yield return snapshot[i].OnCardTargetedAsync(context, target);
+            }
+        }
+        finally
+        {
+            FlowGate.Release(flowLease);
+        }
+    }
+
+    /// <summary>一次使用牌最后结算，逐技能等待 Finish。</summary>
+    public IEnumerator OnCardUseFinishedAsync(
+        CardUseContext context,
+        CardUseOutcome outcome)
+    {
+        FlowLease flowLease = FlowGate.Begin(
+            FlowKind.Skill, this, HandInputMode.Disabled,
+            true, true, true, "SkillHook");
+
+        try
+        {
+            SkillBase[] snapshot = skills.ToArray();
+
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (!IsSkillEnabled(snapshot[i])) continue;
+                yield return snapshot[i]
+                    .OnCardUseFinishedAsync(context, outcome);
             }
         }
         finally

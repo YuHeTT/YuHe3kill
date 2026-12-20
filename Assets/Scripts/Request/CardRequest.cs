@@ -45,6 +45,12 @@ public sealed class CardResponse
     /// <summary>打出的实体牌。技能转化（如“视为打出”）时可能为 null。</summary>
     public GameObject Card;
 
+    /// <summary>响应使用已经构造好的上下文（例如丈八的多张原始牌）。</summary>
+    public CardUseContext UseContext;
+
+    /// <summary>请求关闭时提交的实际牌名；虚拟牌可为空。</summary>
+    public string CardId;
+
     /// <summary>是否因为超时关闭。</summary>
     public bool TimedOut;
 

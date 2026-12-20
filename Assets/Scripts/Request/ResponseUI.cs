@@ -107,42 +107,9 @@ public class ResponseUI : MonoBehaviour
             return;
         }
 
-        // Submit 只记录结果；移牌在这里做
+        // 只提交响应；ResponseFlow.Ask 在请求关闭后等待 UseCard/Play。
         if (center.Submit(player, card.name, card))
         {
-            if (current.Usage == CardUsage.Use)
-            {
-                bool ignoreShaCount = current.CauseCardId == "QingLongYanYueDao";
-                bool enterCore = true;
-                if(current.Kind == RequestKind.AskWuXie)
-                {
-                    enterCore = false;
-                }
-                else if (current.Kind == RequestKind.AskShan)
-                {
-                    // 被杀问闪：闪只抵消，没有自己的牌效，不进入 UseCardCore。
-                    // 万箭问闪的 Usage 本来就是 Play，走 playcard，不受这里影响。
-                    enterCore = false;
-                }
-                else if (current.Kind == RequestKind.AskTao && current.Beneficiary != null && current.Beneficiary.isDying)
-                {
-                    enterCore = false;
-                }
-
-                // 无懈是“使用”，仍走 usecard；
-                // 但它是响应牌，不进入 UseCardCore。
-                // 濒死时桃酒也是“使用”，逻辑在DyingFlow里处理，仍走 usecard.
-                player.usecard(
-                    card.gameObject,
-                    ignoreShaCount,
-                    null,
-                    enterCore);
-            }
-            else
-            {
-                player.playcard(card);
-            }
-
         }
 
     }

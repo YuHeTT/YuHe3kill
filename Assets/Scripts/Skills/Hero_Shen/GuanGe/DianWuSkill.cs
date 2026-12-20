@@ -27,10 +27,21 @@ public sealed class DianWuSkill : SkillBase
     public override void OnUseCard(CardMeta meta)
     {
         if (Owner == null || Owner.isdeath) return;
-        if (meta.Card == null) return;
+        if (meta.OriginalCards == null) return;
 
-        if (!SpecialHandCardService.Has(meta.Card, "JingYe"))
-            return;
+        bool hasJingYe = false;
+        for (int i = 0; i < meta.OriginalCards.Count; i++)
+        {
+            GameObject card = meta.OriginalCards[i].Card;
+            if (card != null &&
+                SpecialHandCardService.Has(card, "JingYe"))
+            {
+                hasJingYe = true;
+                break;
+            }
+        }
+
+        if (!hasJingYe) return;
 
         // 1v1：只有“指定其他角色”的牌才触发玷污。
         // 桃、装备、无中等没有其他目标的牌不触发。

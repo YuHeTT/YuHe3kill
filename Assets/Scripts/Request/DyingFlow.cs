@@ -143,13 +143,16 @@ public class DyingFlow : MonoBehaviour
                     Timeout = 15f
                 };
 
+                int before = dying.HPnow;
+
                 yield return ResponseFlow.Instance.Ask(request);
 
                 if (request.Result == null || !request.Result.Played)
                     continue;
 
-                int healed = dying.Heal(1);
-                if (healed > 0)
+                // 桃/酒的回复已经由 UseCard 的牌效完成。
+                // DyingFlow 只判断是否已经脱离濒死。
+                if (dying.HPnow > before)
                     healedThisRound = true;
 
                 if (dying.HPnow > 0)

@@ -43,13 +43,14 @@ public sealed class ShenYuSkill : SkillBase
     }
 
     public override IEnumerator OnCardTargetedAsync(
-        CardMeta meta,
+        CardUseContext context,
         General target)
     {
         if (Owner == null || Owner.isdeath) yield break;
         if (target == null || target.isdeath || target == Owner)
             yield break;
-        if (!CardTargetRules.IsDamageCard(meta.Id))
+        if (context == null) yield break;
+        if (!CardTargetRules.IsDamageCard(context.Id))
             yield break;
 
         // 1. 是否令目标本回合非锁定技失效。
@@ -88,10 +89,10 @@ public sealed class ShenYuSkill : SkillBase
         if (!strengthen) yield break;
         if (!neiJuan.TryConsumeJuan()) yield break;
 
-        // 这些标记由 usecard/UseCardCore 的最后一次 Consume 读取。
-        CardUseFlagService.MarkSkipUseCount(meta.Card);
-        CardUseFlagService.MarkDamageBonus(meta.Card, 1);
-        CardUseFlagService.MarkUnrespondable(meta.Card);
+        // 这些标记写入本次 CardUseContext，目标/无懈/伤害阶段读取。
+        context.SkipUseCount = true;
+        context.DamageBonus += 1;
+        context.Unrespondable = true;
 
         SkillTextUI.ShowText(
             SkillTextUI.AnchorOf(Owner),

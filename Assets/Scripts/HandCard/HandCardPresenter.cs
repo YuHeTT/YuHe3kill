@@ -56,18 +56,22 @@ public class HandCardPresenter : MonoBehaviour
         if (playerGeneral.handCardsLocked) return;
 
         List<CardButton> selected = GetSelected();
-        if (selected.Count == 0) return;
+        if (selected.Count != 1) return;
 
         isLocked = true;
         try
         {
-            for (int i = 0; i < selected.Count; i++)
-            {
-                CardButton card = selected[i];
-                if (card == null) continue;
-                playerGeneral.usecard(card.gameObject);
+            CardButton selectedCard = selected[0];
+            if (selectedCard == null) return;
 
-            }
+            CardUseContext context = CardUseContext.FromCard(
+                playerGeneral,
+                selectedCard.gameObject,
+                selectedCard.CardId,
+                CardUsage.Use,
+                CardUseForm.Normal);
+
+            playerGeneral.StartUseCard(context);
         }
         finally
         {

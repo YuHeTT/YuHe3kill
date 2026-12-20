@@ -380,7 +380,6 @@ public class GameController : MonoBehaviour
 
         // 5) 最后清 busy 栈和全局使用牌深度，保证没有残留的“正在结算”。
         FlowGate.Reset();
-        CardResolutionTracker.Reset();
     }
 
     private static void CleanupGeneral(General g)

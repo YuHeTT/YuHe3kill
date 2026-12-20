@@ -193,17 +193,24 @@ public class ZhangBaUI : MonoBehaviour
         // P29：AskSha 的 Resolve 已经等待本协程，外层 scope 一定还在，
         // 不再需要 ownScope 兜底。
 
-        // 两张实际手牌进入展示区。
-        player.ShowDiscardCard(cards[0]);
-        player.ShowDiscardCard(cards[1]);
+        // 两张实际手牌作为本次转化用牌的原始牌数据。
+        CardUseContext context = CardUseContext.FromCards(
+            player,
+            cards,
+            "Sha",
+            CardUseForm.Transformed,
+            CardUsage.Use);
+        context.Form = CardUseForm.Response;
 
-        // 只提交响应结果；Card 为 null 表示虚拟杀。
-        if (center.Submit(player, "Sha", null))
+        General opponent = player.GetOpponent();
+        if (opponent != null)
+            context.Targets.Add(opponent);
+
+        // 只提交响应结果；两张原始牌由 ResponseFlow 等待的 UseCardAsync 展示。
+        if (center.Submit(player, "Sha", null, context))
         {
             Hide();
 
-            // AskSha 的 ResponseUI 在点击丈八时已经隐藏，
-            // 提交后保持隐藏，等 ResponseFlow 进入下一窗口。
             if (ResponseUI.Instance != null)
                 ResponseUI.Instance.Hide();
         }

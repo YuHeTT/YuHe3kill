@@ -102,8 +102,41 @@ public class ResponseFlow : MonoBehaviour
         }
 
         // 请求关闭：恢复选牌上限，并隐藏/恢复面板
+        yield return CompleteResponseAsync(request);
         RefreshLimit();
         SyncUI();
+    }
+
+    /// <summary>
+    /// 在响应请求关闭后完成这次响应牌的 UseCard 或 playcard。
+    /// 必须在这里等待，ResponseFlow.Ask 返回时牌效已经完成。
+    /// </summary>
+    private static IEnumerator CompleteResponseAsync(
+        CardRequest request)
+    {
+        if (request == null || request.Result == null)
+            yield break;
+
+        if (!request.Result.Played)
+            yield break;
+
+        General who = request.Result.Player;
+        if (who == null || who.isdeath)
+            yield break;
+
+        if (request.Usage == CardUsage.Play)
+        {
+            who.playcard(request.Result.Card);
+            yield break;
+        }
+
+        CardUseContext context = request.Result.UseContext;
+
+        if (context == null)
+            context = CardUseContext.FromResponse(
+                request, who, request.Result.Card);
+
+        yield return who.UseCardAsync(context);
     }
 
     public IEnumerator AskAll(CardRequest request, List<General> targets)
@@ -162,6 +195,7 @@ public class ResponseFlow : MonoBehaviour
                 center.Close(request, CardResponse.Pass(null, true));
         }
 
+        yield return CompleteResponseAsync(request);
         RefreshLimit();
         SyncUI();
     }
@@ -255,40 +289,7 @@ public class ResponseFlow : MonoBehaviour
 
         if (center.Submit(who, card.name, card))
         {
-            if (request.Usage == CardUsage.Use)
-            {
-                bool ignoreShaCount =
-                    request.CauseCardId == "QingLongYanYueDao";
-                bool enterCore = true;
-                if (request.Kind == RequestKind.AskWuXie)
-                {
-                    enterCore = false;
-                }
-                else if (request.Kind == RequestKind.AskShan)
-                {
-                    // 被杀问闪：闪只抵消，没有自己的牌效，不进入 UseCardCore。
-                    // 万箭问闪的 Usage 本来就是 Play，走 playcard，不受这里影响。
-                    enterCore = false;
-                }
-                else if (request.Kind == RequestKind.AskTao && request.Beneficiary != null && request.Beneficiary.isDying)
-                {
-                    enterCore = false;
-                }
-
-                // 无懈是“使用”，仍走 usecard；
-                // 但它是响应牌，不进入 UseCardCore。
-                // 濒死时桃酒也是“使用”，逻辑在DyingFlow里处理，仍走 usecard.
-                who.usecard(
-                    card,
-                    ignoreShaCount,
-                    null,
-                    enterCore);
-            }
-            else
-            {
-                who.playcard(card);
-            }
-
+            // 只记录响应；Ask/AskAll 在请求关闭后统一等待 UseCard/Play。
         }
 
     }

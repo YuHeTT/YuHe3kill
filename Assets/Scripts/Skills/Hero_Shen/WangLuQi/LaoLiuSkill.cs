@@ -100,15 +100,16 @@ public sealed class LaoLiuSkill : SkillBase
     /// 观察其他角色用牌。
     /// 这张牌的花色等于老六选择的花色时，由 Owner 对目标造成 1 点伤害。
     /// </summary>
-    public override void OnOtherUseCard(
+    public override IEnumerator OnOtherUseCardAsync(
         General source,
-        CardMeta meta)
+        CardUseContext context)
     {
-        if (!active) return;
-        if (Owner == null || Owner.isdeath) return;
-        if (source == null || source != watchedTarget) return;
-        if (source.isdeath) return;
-        if (meta.Suit != watchedSuit) return;
+        if (!active) yield break;
+        if (Owner == null || Owner.isdeath) yield break;
+        if (source == null || source != watchedTarget) yield break;
+        if (source.isdeath) yield break;
+        if (context == null) yield break;
+        if (context.Meta.Suit != watchedSuit) yield break;
 
         SkillTextUI.ShowText(
             SkillTextAnchor.Center,
@@ -117,6 +118,7 @@ public sealed class LaoLiuSkill : SkillBase
             1.5f);
 
         source.TakeDamage(1, Owner);
+        yield return FlowGate.WaitForEffects();
     }
 
     private IEnumerator AskYesNo(string text, Action<bool> result)

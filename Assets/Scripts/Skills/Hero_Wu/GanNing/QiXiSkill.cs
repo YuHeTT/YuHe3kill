@@ -34,117 +34,52 @@ public sealed class QiXiSkill : SkillBase
         target ??= Owner.GetOpponent();
         if (target == null || target.isdeath) yield break;
 
+        GameObject cost = null;
+
         if (Owner != Mainmanager.manager.playerGeneral)
         {
-            GameObject cost = FindBlackCard(Owner);
+            cost = FindBlackCard(Owner);
             if (cost == null) yield break;
-
-            // 实体牌作为过河拆桥的牌源，meta 必须在移牌前生成。
-            CardMeta aiMeta = CardMeta.FromCard(
-                cost, "GuoHeChaiQiao", Owner);
-
-            cost.transform.SetParent(null, false);
-            Owner.discard(new List<GameObject> { cost });
-
-            ChouPaiPick pick = Owner.ChooseAIChouPai(target);
-
-            DisplayFlow.ScopeHandle scope =
-                DisplayFlow.Instance != null
-                    ? DisplayFlow.Instance.BeginScope(Owner)
-                    : null;
-
-            if (target.Skills != null)
-                yield return target.Skills.OnBecomingCardTarget(aiMeta);
-
-            if (pick != null)
+        }
+        else
+        {
+            SkillChooseRequest req = new SkillChooseRequest
             {
-                yield return Owner.ApplyChouPai(
-                    "GuoHeChaiQiao",
-                    target,
-                    pick);
+                PlayerText = "请选择一张黑色手牌作为奇袭",
+                CenterText = "奇袭：黑色手牌当【过河拆桥】",
+                MinSelect = 1,
+                MaxSelect = 1
+            };
+
+            yield return SkillChooseUI.Instance.Ask(req);
+
+            if (!req.Confirmed || req.SelectedCards.Count != 1)
+                yield break;
+
+            cost = req.SelectedCards[0];
+            if (!IsBlack(cost))
+            {
+                SkillTextUI.ShowText(
+                    SkillTextAnchor.Center,
+                    "奇袭只能使用黑色手牌",
+                    Color.yellow,
+                    1.5f);
+                yield break;
             }
-
-            if (scope != null)
-                DisplayFlow.Instance.EndScope(scope, 1.2f);
-
-            yield return FlowGate.WaitForEffects();
-            yield break;
         }
 
-        SkillChooseRequest req = new SkillChooseRequest
-        {
-            PlayerText = "请选择一张黑色手牌作为奇袭",
-            CenterText = "奇袭：黑色手牌当【过河拆桥】",
-            MinSelect = 1,
-            MaxSelect = 1
-        };
+        CardUseContext context = CardUseContext.FromCard(
+            Owner,
+            cost,
+            "GuoHeChaiQiao",
+            CardUsage.Use,
+            CardUseForm.Transformed);
 
-        yield return SkillChooseUI.Instance.Ask(req);
+        context.TagSource =
+            CardController.Instance.FindCard("GuoHeChaiQiao");
+        context.Targets.Add(target);
 
-        if (!req.Confirmed || req.SelectedCards.Count != 1)
-            yield break;
-
-        GameObject costCard = req.SelectedCards[0];
-        if (!IsBlack(costCard))
-        {
-            SkillTextUI.ShowText(
-                SkillTextAnchor.Center,
-                "奇袭只能使用黑色手牌",
-                Color.yellow,
-                1.5f);
-            yield break;
-        }
-
-        costCard.transform.SetParent(null, false);
-        Owner.discard(new List<GameObject> { costCard });
-
-        // 虚拟【过河拆桥】也携带实体牌 meta，
-        // 这样目标成为牌目标时的技能可以正常触发。
-        CardMeta meta = CardMeta.FromCard(
-            costCard, "GuoHeChaiQiao", Owner);
-
-        DisplayFlow.ScopeHandle displayScope =
-            DisplayFlow.Instance != null
-                ? DisplayFlow.Instance.BeginScope(Owner)
-                : null;
-
-        if (target.Skills != null)
-            yield return target.Skills.OnBecomingCardTarget(meta);
-
-        if (ChouPaiUI.Instance == null)
-        {
-            if (displayScope != null)
-                DisplayFlow.Instance.EndScope(displayScope, 0f);
-            yield break;
-        }
-
-        ChouPaiUI.Instance.Show(target, new ChouPaiRequest
-        {
-            Title = "奇袭",
-            AllowHand = true,
-            AllowEquip = true,
-            AllowJudgment = true,
-            MinCount = 1,
-            MaxCount = 1
-        });
-
-        yield return new WaitUntil(
-            () => ChouPaiUI.Instance.Confirmed);
-
-        if (ChouPaiUI.Instance.Choices.Count > 0)
-        {
-            yield return Owner.ApplyChouPai(
-                "GuoHeChaiQiao",
-                target,
-                ChouPaiUI.Instance.Choices[0]);
-        }
-
-        ChouPaiUI.Instance.Hide();
-
-        if (displayScope != null)
-            DisplayFlow.Instance.EndScope(displayScope, 1.2f);
-
-        ResponseFlow.SyncUI();
+        yield return Owner.UseCardAsync(context);
     }
 
     private static GameObject FindBlackCard(General owner)
